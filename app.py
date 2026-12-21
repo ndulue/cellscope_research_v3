@@ -100,7 +100,7 @@ def safe_num(value):
 init_db()
 
 st.set_page_config(page_title=APP_TITLE, layout="wide")
-st.title("🔬 CellScope Research v5")
+st.title("🔬 CellScope Research v3")
 st.caption("Research workflow for cell morphology, cancer/normal classification, spheroid tracking, and microscopy stacks.")
 
 st.warning(
