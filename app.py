@@ -12,18 +12,99 @@ from sklearn.pipeline import make_pipeline
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import confusion_matrix, classification_report, balanced_accuracy_score
 from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LinearRegression
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler as ClusterScaler
+import sqlite3
+from datetime import datetime
 import joblib
 import tifffile
 import matplotlib.pyplot as plt
 
-APP_TITLE = "CellScope Research v3"
-MODEL_PATH = "cellscope_v3_model.joblib"
+APP_TITLE = "CellScope Research v5"
+MODEL_PATH = "cellscope_v5_model.joblib"
+DB_PATH = "cellscope_research.db"
+
+def init_db():
+    """Create a local, persistent SQLite store for analyzed image measurements."""
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS measurements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                analyzed_at TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                modality TEXT,
+                image_category TEXT,
+                sample_id TEXT,
+                specimen_id TEXT,
+                spheroid_id TEXT,
+                group_name TEXT,
+                treatment TEXT,
+                dose TEXT,
+                timepoint REAL,
+                label TEXT,
+                features_json TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                report_title TEXT NOT NULL,
+                report_text TEXT NOT NULL
+            )
+        """)
+
+def load_saved_measurements():
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        return pd.read_sql_query("SELECT * FROM measurements ORDER BY id DESC", conn)
+
+def save_measurements(records):
+    init_db()
+    now = datetime.now().isoformat(timespec="seconds")
+    with sqlite3.connect(DB_PATH) as conn:
+        for row in records:
+            features = {k: v for k, v in row.items()
+                        if isinstance(v, (int, float, np.integer, np.floating))
+                        and not pd.isna(v)}
+            conn.execute("""
+                INSERT INTO measurements
+                (analyzed_at, filename, modality, image_category, sample_id, specimen_id,
+                 spheroid_id, group_name, treatment, dose, timepoint, label, features_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                now, str(row.get("filename", "")), str(row.get("modality", "")),
+                str(row.get("image_category", "")), str(row.get("sample_id", "")),
+                str(row.get("specimen_id", "")), str(row.get("spheroid_id", "")),
+                str(row.get("group", "")), str(row.get("treatment", "")),
+                str(row.get("dose", "")),
+                float(row["timepoint"]) if pd.notna(row.get("timepoint")) and str(row.get("timepoint")) != "" else None,
+                str(row.get("label", "")), json.dumps(features)
+            ))
+        conn.commit()
+
+def save_report(report_text, title="Batch analysis report"):
+    init_db()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("INSERT INTO reports (created_at, report_title, report_text) VALUES (?, ?, ?)",
+                     (datetime.now().isoformat(timespec="seconds"), title, report_text))
+        conn.commit()
+
+def safe_num(value):
+    try:
+        return float(value)
+    except Exception:
+        return np.nan
+
+init_db()
+
 st.set_page_config(page_title=APP_TITLE, layout="wide")
-st.title("🔬 CellScope Research v3")
+st.title("🔬 CellScope Research v5")
 st.caption("Research workflow for cell morphology, cancer/normal classification, spheroid tracking, and microscopy stacks.")
 
 st.warning(
-    "Disclaimer:Research prototype only not a validated diagnostic system. Do not use its outputs for clinical decisions. "
+    "Research prototype only—not a validated diagnostic system. Do not use its outputs for clinical decisions. "
     "Segmentation and predictions require visual review, reliable labels, and independent validation."
 )
 
@@ -192,6 +273,7 @@ def normalize_label(series):
         "non-cancer":"normal","non_cancer":"normal","healthy":"normal","benign":"normal"
     })
 
+modality=st.selectbox("Microscopy modality",["Unknown / mixed","Brightfield / optical","Fluorescence","Confocal","Electron microscopy","Public dataset / published figure"], help="Different modalities can have very different intensity and texture characteristics. Consider analyzing each modality separately.")
 kind=st.selectbox("Primary image category",["Individual cells","3D tumour spheroid","Histopathology tissue","General microscopy"])
 polarity_name=st.selectbox("Segmentation foreground",["Auto-detect","Darker structures","Brighter structures"])
 polarity={"Auto-detect":"auto","Darker structures":"dark","Brighter structures":"bright"}[polarity_name]
@@ -199,7 +281,7 @@ col1,col2=st.columns(2)
 with col1: pixel_size=st.number_input("Pixel size (µm/pixel; 0 if unknown)",min_value=0.0,value=0.0,step=0.01)
 with col2: z_spacing=st.number_input("Z spacing (µm; stacks only, 0 if unknown)",min_value=0.0,value=0.0,step=0.1)
 
-tab1,tab2,tab3,tab4=st.tabs(["Image analysis","Time-lapse comparison","Cancer / normal model","Methods & workflow"])
+tab1,tab2,tab3,tab4,tab5=st.tabs(["Image analysis & reports","Time-lapse comparison","Cancer / normal model","Methods & workflow","Saved research history"])
 
 with tab1:
     uploads=st.file_uploader("Upload images or TIFF stacks",type=["png","jpg","jpeg","tif","tiff","bmp"],accept_multiple_files=True,key="images")
@@ -243,7 +325,132 @@ with tab1:
             df=pd.DataFrame(rows)
             st.subheader("Batch measurements")
             st.dataframe(df,use_container_width=True)
-            st.download_button("Download measurements CSV",df.to_csv(index=False).encode(),"cellscope_v3_measurements.csv","text/csv")
+            st.download_button("Download measurements CSV",df.to_csv(index=False).encode(),"cellscope_v5_measurements.csv","text/csv")
+
+            st.subheader("Sample and experiment metadata")
+            meta = pd.DataFrame({"filename": df["filename"].astype(str)})
+            for col in ["sample_id", "specimen_id", "spheroid_id", "group", "treatment", "dose", "timepoint", "label"]:
+                meta[col] = ""
+            meta = st.data_editor(
+                meta, num_rows="fixed", use_container_width=True, key="v5_batch_metadata",
+                column_config={
+                    "timepoint": st.column_config.TextColumn("timepoint (numeric, e.g. hours)"),
+                    "label": st.column_config.SelectboxColumn("verified label (optional)", options=["", "normal", "cancer"]),
+                    "group": st.column_config.TextColumn("group (e.g. control / TTFields)")
+                }
+            )
+            enriched = pd.concat([df.reset_index(drop=True), meta.reset_index(drop=True)], axis=1)
+            enriched["modality"] = modality
+            enriched["image_category"] = kind
+            enriched["timepoint"] = enriched["timepoint"].apply(safe_num)
+
+            save_col, history_col = st.columns(2)
+            with save_col:
+                if st.button("Save this batch to local research database", key="save_v5_batch"):
+                    save_measurements(enriched.to_dict(orient="records"))
+                    st.success(f"Saved {len(enriched)} image records to {DB_PATH}.")
+            with history_col:
+                st.caption("The database stays on this computer in the folder from which you launch Streamlit. Back it up with your project files.")
+
+            # Per-batch written report and optional time-aware forecast.
+            st.subheader("Comprehensive batch report and exploratory forecast")
+            st.caption("The report describes measurements extracted from this upload batch. Forecasts require time-ordered measurements from the same sample/spheroid; unrelated images cannot establish a growth trajectory.")
+            numeric_cols=[c for c in df.select_dtypes(include=[np.number]).columns if df[c].notna().any()]
+            if numeric_cols:
+                report=[]
+                report.append("CELLSCOPE RESEARCH — BATCH ANALYSIS REPORT")
+                report.append("="*46)
+                report.append(f"Images/files successfully analyzed: {len(df)}")
+                report.append(f"Image category selected: {kind}")
+                report.append(f"Microscopy modality selected: {modality}")
+                report.append(f"Segmentation foreground setting: {polarity_name}")
+                report.append(f"Pixel calibration: {pixel_size:g} µm/pixel" if pixel_size>0 else "Pixel calibration: not supplied; pixel-based measurements are not physical units")
+                report.append(f"Z spacing: {z_spacing:g} µm" if z_spacing>0 else "Z spacing: not supplied")
+                report.append("")
+                report.append("BATCH-LEVEL FINDINGS")
+                report.append("-"*24)
+                report.append(f"Rows with measurements: {len(df)}; columns/features recorded: {len(df.columns)}.")
+                if "image_type" in df:
+                    report.append("File types/categories: " + ", ".join(f"{k} ({v})" for k,v in df["image_type"].value_counts(dropna=False).items()) + ".")
+                # Useful interpretable features, prioritizing biological measurements.
+                preferred=[c for c in numeric_cols if any(x in c.lower() for x in ["spheroid_area","equivalent_diameter","volume_proxy","circularity","solidity","segmented_count","area_fraction","mean_intensity","edge_fraction"])]
+                chosen=preferred[:12] if preferred else numeric_cols[:12]
+                for c in chosen:
+                    vals=pd.to_numeric(df[c],errors="coerce").replace([np.inf,-np.inf],np.nan).dropna()
+                    if len(vals):
+                        report.append(f"• {c}: mean {vals.mean():.4g}, median {vals.median():.4g}, range {vals.min():.4g}–{vals.max():.4g} (n={len(vals)}).")
+                # Variability notes help flag heterogeneous batches without asserting biology.
+                area_col=next((c for c in ["spheroid_area_um2","spheroid_largest_area_px","spheroid_equivalent_diameter_um","spheroid_equivalent_diameter_px","segmented_area_mean_um2","segmented_area_mean_px"] if c in df.columns),None)
+                if area_col:
+                    vals=pd.to_numeric(df[area_col],errors="coerce").dropna()
+                    if len(vals)>=2 and vals.mean()!=0:
+                        cv=vals.std(ddof=1)/abs(vals.mean())
+                        report.append(f"Across-image variability in {area_col}: coefficient of variation {cv:.1%}. This may reflect biology, imaging differences, segmentation errors, or a mixture of these factors.")
+                report.append("")
+                report.append("INTERPRETATION AND QUALITY CHECKS")
+                report.append("- Threshold-based segmentation and image features are algorithmic measurements, not direct proof of cancer status or treatment efficacy.")
+                report.append("- Differences between images may arise from magnification, staining, illumination, microscope modality, focus, or sample preparation.")
+                report.append("- Inspect original images, masks, and boundary overlays before interpreting measurements. Use consistent calibration and acquisition settings.")
+                report.append("- This batch report does not make a clinical diagnosis.")
+
+                st.markdown("#### Add timepoint/sample information for forecasts")
+                meta=pd.DataFrame({"filename":df["filename"].astype(str)})
+                meta["sample_id"]=""
+                meta["timepoint"]=""
+                meta["group"]=""
+                meta=st.data_editor(meta, num_rows="fixed", use_container_width=True, key="batch_forecast_metadata", column_config={
+                    "timepoint":st.column_config.TextColumn("timepoint (numeric; e.g. hours or days)"),
+                    "sample_id":st.column_config.TextColumn("sample_id (same biological unit across times)"),
+                    "group":st.column_config.TextColumn("group/treatment (optional)")})
+                timed=pd.concat([df.reset_index(drop=True),meta[["sample_id","timepoint","group"]].reset_index(drop=True)],axis=1)
+                timed["timepoint_numeric"]=pd.to_numeric(timed["timepoint"],errors="coerce")
+                forecast_rows=[]
+                metric_candidates=[c for c in ["spheroid_area_um2","spheroid_largest_area_px","spheroid_equivalent_diameter_um","spheroid_equivalent_diameter_px","spheroid_volume_proxy_um3","stack_volume_proxy_um3","spheroid_circularity","spheroid_solidity"] if c in timed.columns]
+                if not metric_candidates:
+                    metric_candidates=[c for c in numeric_cols if any(x in c.lower() for x in ["area","diameter","circularity","volume_proxy"])][:8]
+                if st.button("Generate written report and future estimates",key="generate_batch_report"):
+                    forecast_rows=[]
+                    if metric_candidates:
+                        for sid,g in timed.dropna(subset=["timepoint_numeric"]).groupby("sample_id",dropna=False):
+                            sid=str(sid).strip()
+                            if not sid or sid.lower()=="nan":
+                                continue
+                            g=g.sort_values("timepoint_numeric")
+                            for metric in metric_candidates:
+                                sub=g[["timepoint_numeric",metric]].copy()
+                                sub[metric]=pd.to_numeric(sub[metric],errors="coerce")
+                                sub=sub.dropna().groupby("timepoint_numeric",as_index=False)[metric].mean()
+                                if len(sub)<3 or sub["timepoint_numeric"].nunique()<3:
+                                    continue
+                                x=sub[["timepoint_numeric"]].to_numpy(dtype=float); y=sub[metric].to_numpy(dtype=float)
+                                model=LinearRegression().fit(x,y)
+                                pred=model.predict(np.array([[x.max()+1],[x.max()+2]],dtype=float))
+                                fitted=model.predict(x)
+                                ss_res=float(np.sum((y-fitted)**2)); ss_tot=float(np.sum((y-y.mean())**2))
+                                r2=1-ss_res/ss_tot if ss_tot>0 else np.nan
+                                slope=float(model.coef_[0])
+                                forecast_rows.append({"sample_id":sid,"metric":metric,"observed_timepoints":len(sub),"last_timepoint":float(x.max()),"slope_per_time_unit":slope,"estimate_next_time_unit":float(pred[0]),"estimate_two_time_units_ahead":float(pred[1]),"in_sample_R2_not_validation":r2})
+                    if forecast_rows:
+                        fdf=pd.DataFrame(forecast_rows)
+                        report.append("")
+                        report.append("EXPLORATORY LINEAR TREND ESTIMATES")
+                        report.append("-"*36)
+                        report.append("These are simple linear extrapolations, not validated biological forecasts. They assume the recent trend continues and can be unreliable for nonlinear growth, treatment response, saturation, or measurement noise.")
+                        for _,r in fdf.iterrows():
+                            report.append(f"• Sample {r['sample_id']}, {r['metric']}: trend {r['slope_per_time_unit']:.4g} units/time unit; estimated one time unit after last observation {r['estimate_next_time_unit']:.4g}; two time units after {r['estimate_two_time_units_ahead']:.4g}; in-sample R² {r['in_sample_R2_not_validation']:.3g}.")
+                        st.dataframe(fdf,use_container_width=True)
+                        st.download_button("Download forecast estimates CSV",fdf.to_csv(index=False).encode(),"cellscope_exploratory_forecasts.csv","text/csv",key="forecast_download")
+                    else:
+                        report.append("")
+                        report.append("FUTURE PREDICTION STATUS")
+                        report.append("No forecast was produced. Enter a numeric timepoint and a consistent sample_id for repeated images of the same biological unit. At least three distinct timepoints per sample are required for the simple trend model. For cross-sectional images without time metadata, future change cannot be inferred responsibly.")
+                    report_text="\n".join(report)
+                    st.session_state["cellscope_batch_report"] = report_text
+                    save_report(report_text, "CellScope v5 batch analysis report")
+                if st.session_state.get("cellscope_batch_report"):
+                    st.markdown("#### Written summary")
+                    st.text_area("Generated report",st.session_state["cellscope_batch_report"],height=360)
+                    st.download_button("Download written report (TXT)",st.session_state["cellscope_batch_report"].encode("utf-8"),"cellscope_batch_report.txt","text/plain",key="report_download")
 
 with tab2:
     st.markdown("""
@@ -289,11 +496,39 @@ with tab2:
 
 with tab3:
     st.markdown("""
-    Train a **pilot** cancer-versus-normal classifier from the numerical features CSV exported from Image analysis.
-    Add a `label` column (`normal` or `cancer`). Keep specimen/patient IDs as metadata and do not use them as predictive features.
+    For labelled data, train a **pilot** cancer-versus-normal classifier from the numerical features CSV exported from Image analysis. Since your current images are unlabelled, use the exploratory clustering option below to explore feature similarities. Clusters are NOT cancer/normal diagnoses.
+
+    For supervised classification, add a verified `label` column (`normal` or `cancer`). Keep specimen/patient IDs as metadata and do not use them as predictive features.
 
     For fewer than 100 images, report results as exploratory. If multiple images come from one specimen, use specimen-level/group-aware validation; the basic cross-validation below is not group-aware and can overestimate performance.
     """)
+
+    st.markdown("### Unlabelled image exploration (not diagnostic)")
+    cluster_csv = st.file_uploader("Upload an unlabelled feature CSV", type=["csv"], key="unlabelled_features")
+    if st.button("Explore feature clusters", key="cluster_unlabelled"):
+        if cluster_csv is None:
+            st.error("Upload a feature CSV first.")
+        else:
+            try:
+                cdata = pd.read_csv(cluster_csv)
+                excluded = {"filename","image_type","modality","image_category","sample_id","patient_id","specimen_id","spheroid_id","group","treatment","dose","timepoint","label"}
+                numeric = cdata.drop(columns=[c for c in cdata.columns if c.lower() in excluded], errors="ignore").select_dtypes(include=[np.number])
+                numeric = numeric.replace([np.inf,-np.inf], np.nan)
+                numeric = numeric.loc[:, numeric.notna().any()]
+                if len(numeric) < 4 or numeric.shape[1] < 2:
+                    raise ValueError("Clustering needs at least 4 images and 2 numeric features.")
+                numeric = numeric.fillna(numeric.median()).fillna(0)
+                scaler = ClusterScaler()
+                scaled = scaler.fit_transform(numeric)
+                k = st.slider("Number of exploratory clusters", 2, min(6, len(numeric)-1), min(3, len(numeric)-1), key="cluster_k")
+                km = KMeans(n_clusters=k, n_init=20, random_state=42)
+                cdata["exploratory_cluster"] = km.fit_predict(scaled) + 1
+                st.dataframe(cdata[["exploratory_cluster"] + [c for c in cdata.columns if c.lower() in {"filename","sample_id","group","timepoint"}]], use_container_width=True)
+                st.caption("Clusters group images with similar numeric feature profiles. They do not identify malignancy or treatment response without validated labels and experimental design.")
+                st.download_button("Download exploratory cluster assignments", cdata.to_csv(index=False).encode(), "cellscope_unlabelled_clusters.csv", "text/csv")
+            except Exception as e:
+                st.error(str(e))
+
     csv=st.file_uploader("Upload labelled feature CSV",type=["csv"],key="labels")
     if st.button("Train pilot classifier"):
         if csv is None:
@@ -343,3 +578,46 @@ with tab4:
     - Do not split related images from the same sample across training and test sets.
     - Clinical use requires rigorous independent validation and regulatory review.
     """)
+
+
+with tab5:
+    st.subheader("Saved measurements and reports")
+    st.caption("Records are stored locally in a SQLite database. Saving is manual; uploaded images themselves are not stored, only their measurements and metadata.")
+    try:
+        history = load_saved_measurements()
+        if history.empty:
+            st.info("No saved measurements yet. Analyze a batch and click 'Save this batch to local research database'.")
+        else:
+            st.write(f"Saved image records: {len(history)}")
+            st.dataframe(history.drop(columns=["features_json"], errors="ignore").head(200), use_container_width=True)
+            st.download_button("Export saved metadata table", history.drop(columns=["features_json"], errors="ignore").to_csv(index=False).encode(), "cellscope_saved_history.csv", "text/csv")
+            if st.button("Rebuild feature table from saved records", key="rebuild_saved_features"):
+                records = []
+                for _, row in history.iterrows():
+                    try:
+                        features = json.loads(row["features_json"])
+                    except Exception:
+                        features = {}
+                    records.append({
+                        "id": row["id"], "analyzed_at": row["analyzed_at"], "filename": row["filename"],
+                        "modality": row["modality"], "image_category": row["image_category"],
+                        "sample_id": row["sample_id"], "specimen_id": row["specimen_id"],
+                        "spheroid_id": row["spheroid_id"], "group": row["group_name"],
+                        "treatment": row["treatment"], "dose": row["dose"], "timepoint": row["timepoint"],
+                        "label": row["label"], **features
+                    })
+                featdf = pd.DataFrame(records)
+                st.dataframe(featdf, use_container_width=True)
+                st.download_button("Download combined historical feature table", featdf.to_csv(index=False).encode(), "cellscope_historical_features.csv", "text/csv", key="historical_features_dl")
+        with sqlite3.connect(DB_PATH) as conn:
+            reports_df = pd.read_sql_query("SELECT id, created_at, report_title, report_text FROM reports ORDER BY id DESC", conn)
+        st.markdown("### Saved reports")
+        if reports_df.empty:
+            st.info("No reports saved yet. Generate a report in Image analysis & reports.")
+        else:
+            chosen = st.selectbox("Choose a saved report", reports_df["id"].tolist(), format_func=lambda x: f"Report #{x} — {reports_df.loc[reports_df.id == x, 'created_at'].iloc[0]}")
+            report_text = reports_df.loc[reports_df.id == chosen, "report_text"].iloc[0]
+            st.text_area("Saved report content", report_text, height=300)
+            st.download_button("Download selected saved report", report_text.encode("utf-8"), f"cellscope_report_{chosen}.txt", "text/plain")
+    except Exception as e:
+        st.error(f"Could not read local research database: {e}")
