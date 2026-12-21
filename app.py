@@ -21,8 +21,8 @@ import joblib
 import tifffile
 import matplotlib.pyplot as plt
 
-APP_TITLE = "CellScope Research v5"
-MODEL_PATH = "cellscope_v5_model.joblib"
+APP_TITLE = "CellScope Research v3"
+MODEL_PATH = "cellscope_v3_model.joblib"
 DB_PATH = "cellscope_research.db"
 
 def init_db():
@@ -104,8 +104,8 @@ st.title("🔬 CellScope Research v5")
 st.caption("Research workflow for cell morphology, cancer/normal classification, spheroid tracking, and microscopy stacks.")
 
 st.warning(
-    "Research prototype only—not a validated diagnostic system. Do not use its outputs for clinical decisions. "
-    "Segmentation and predictions require visual review, reliable labels, and independent validation."
+    "Disclaimer:   Research prototype only—not a validated diagnostic system. Do not use its outputs for clinical decisions. "
+    
 )
 
 def read_image_file(upload):
