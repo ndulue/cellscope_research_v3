@@ -100,11 +100,11 @@ def safe_num(value):
 init_db()
 
 st.set_page_config(page_title=APP_TITLE, layout="wide")
-st.title("🔬 CellScope Research v3")
+st.title("🔬 CellScope Research — Image analysis and exploratory cancer/normal classification")
 st.caption("Research workflow for cell morphology, cancer/normal classification, spheroid tracking, and microscopy stacks.")
 
 st.warning(
-    "Disclaimer:   Research prototype only—not a validated diagnostic system. Do not use its outputs for clinical decisions. "
+    "Disclaimer:   Research prototype only, not a validated diagnostic system. Do not use its outputs for clinical decisions. "
     
 )
 
@@ -284,7 +284,7 @@ with col2: z_spacing=st.number_input("Z spacing (µm; stacks only, 0 if unknown)
 tab1,tab2,tab3,tab4,tab5=st.tabs(["Image analysis & reports","Time-lapse comparison","Cancer / normal model","Methods & workflow","Saved research history"])
 
 with tab1:
-    uploads=st.file_uploader("Upload images or TIFF stacks",type=["png","jpg","jpeg","tif","tiff","bmp"],accept_multiple_files=True,key="images")
+    uploads=st.file_uploader("Upload images",type=["png","jpg","jpeg","tif","tiff","bmp"],accept_multiple_files=True,key="images")
     if uploads:
         rows=[]
         for up in uploads:
